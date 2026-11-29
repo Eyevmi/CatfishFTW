@@ -117,18 +117,34 @@ int worker_disconnect ( job_store_t* store, int worker_id ) {
     }
 
     pthread_mutex_lock ( &store->lock );
+    bool found = false;
 
     for ( size_t i = 0; i < store->worker_count; i++ ) {
         if ( store->workers[ i ].worker_id == worker_id ) {
             store->workers[ i ].connected = false;
             store->workers[ i ].socket_fd = -1;
-            pthread_mutex_unlock ( &store->lock );
-            return 0;
+            store->workers[ i ].active_slots = 0;
+            found = true;
+            break;
+        }
+    }
+
+    if ( !found ) {
+        pthread_mutex_unlock ( &store->lock );
+        return ERR_NOT_FOUND;
+    }
+
+    for ( size_t j = 0; j < store->job_count; j++ ) {
+        job_t* job = &store->jobs[ j ];
+        if ( job->state == JOB_RUNNING && job->assigned_worker_id == worker_id ) {
+            job->state = JOB_QUEUED;
+            job->assigned_worker_id = -1;
+            job->cancel_pending = false;
         }
     }
 
     pthread_mutex_unlock ( &store->lock );
-    return ERR_NOT_FOUND;
+    return 0;
 }
 
 int job_cancel ( job_store_t* store, uint64_t seq_num, bool* out_needs_worker_kill, int* out_worker_fd ) {
@@ -173,6 +189,21 @@ int job_cancel ( job_store_t* store, uint64_t seq_num, bool* out_needs_worker_ki
     return ERR_NOT_FOUND;
 }
 
+int get_job_priority ( const job_t* j, time_t now ) {
+    time_t waited = now - j->submitted_at;
+
+    if ( waited < 0 ) {
+        waited = 0;
+    }
+
+    int score = j->base_priority + (int)( waited / 5 );
+
+    if ( score > 9 ) {
+        score = 9;
+    }
+    return score;
+}
+
 int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker_fd ) {
     if ( store == NULL || out_job_copy == NULL || out_worker_fd == NULL ) {
         return ERR_INVALID_STATE;
@@ -196,13 +227,21 @@ int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker
         return ERR_NO_WORKERS;
     }
 
+    time_t now = time ( NULL );
+
     job_t* job = NULL;
+    int best_score = -1;
 
     for ( size_t i = 0; i < store->job_count; i++ ) {
         job_t* j = &store->jobs[ i ];
 
-        if ( j->state == JOB_QUEUED && ( job == NULL || j->seq_num < job->seq_num ) ) {
-            job = j;
+        if ( j->state == JOB_QUEUED ) {
+            int score = get_job_priority ( j, now );
+
+            if ( job == NULL || score > best_score || ( score == best_score && j->seq_num < job->seq_num ) ) {
+                job = j;
+                best_score = score;
+            }
         }
     }
 
@@ -223,6 +262,8 @@ int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker
     }
 
     job->state = JOB_RUNNING;
+    job->attempt++;
+    out_job_copy->attempt = job->attempt;
     job->assigned_worker_id = worker->worker_id;
     worker->active_slots++;
 
@@ -230,8 +271,8 @@ int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker
     return 0;
 }
 
-int job_complete ( job_store_t* store, uint64_t seq_num, int worker_id, job_state_t final_state, int exit_code,
-                   const char* detail ) {
+int job_complete ( job_store_t* store, uint64_t seq_num, int worker_id, uint32_t attempt, job_state_t final_state,
+                   int exit_code, const char* detail ) {
     if ( store == NULL || detail == NULL ||
          ( final_state != JOB_DONE && final_state != JOB_CANCELLED && final_state != JOB_KILLED ) ) {
         return ERR_INVALID_STATE;
@@ -243,7 +284,7 @@ int job_complete ( job_store_t* store, uint64_t seq_num, int worker_id, job_stat
         job_t* j = &store->jobs[ i ];
 
         if ( j->seq_num == seq_num ) {
-            if ( j->state == JOB_RUNNING && j->assigned_worker_id == worker_id ) {
+            if ( j->state == JOB_RUNNING && j->assigned_worker_id == worker_id && j->attempt == attempt ) {
                 j->state = final_state;
                 j->exit_code = exit_code;
                 snprintf ( j->detail, sizeof ( j->detail ), "%s", detail );

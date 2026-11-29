@@ -1,6 +1,9 @@
 #ifndef JOB_STORE_H
 #define JOB_STORE_H
 
+#define AGING_INTERVAL_SEC 5
+#define MAX_PRIORITY 9
+
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -20,7 +23,8 @@ typedef enum { JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_CANCELLED, JOB_KILLED } jo
 
 typedef struct {
     uint64_t seq_num;  // 1, 2, 3... (submission order)
-    char* command;     // Heap-allocated copy via strdup()
+    uint32_t attempt;
+    char* command;  // Heap-allocated copy via strdup()
     int timeout_sec;
     int base_priority;  // 0..9
     time_t submitted_at;
@@ -66,7 +70,7 @@ int job_cancel ( job_store_t* store, uint64_t seq_num, bool* out_needs_worker_ki
 
 // Scheduling & completion
 int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker_fd );
-int job_complete ( job_store_t* store, uint64_t seq_num, int worker_id, job_state_t final_state, int exit_code,
-                   const char* detail );
+int job_complete ( job_store_t* store, uint64_t seq_num, int worker_id, uint32_t attempt, job_state_t final_state,
+                   int exit_code, const char* detail );
 
 #endif
