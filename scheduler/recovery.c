@@ -4,7 +4,10 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
+
+#include "journal.h"
 
 #ifdef _WIN32
 #include <direct.h>
@@ -97,5 +100,128 @@ int recovery_load_output ( uint64_t seq_num, void** out_data, size_t* out_len ) 
     fclose ( fp );
     *out_data = buff;
     *out_len = (size_t)sz;
+    return 0;
+}
+
+static bool str_to_state ( const char* str, job_state_t* out_state ) {
+    if ( strcmp ( str, "QUEUED" ) == 0 ) {
+        *out_state = JOB_QUEUED;
+        return true;
+    }
+    if ( strcmp ( str, "RUNNING" ) == 0 ) {
+        *out_state = JOB_RUNNING;
+        return true;
+    }
+    if ( strcmp ( str, "DONE" ) == 0 ) {
+        *out_state = JOB_DONE;
+        return true;
+    }
+    if ( strcmp ( str, "CANCELLED" ) == 0 ) {
+        *out_state = JOB_CANCELLED;
+        return true;
+    }
+    if ( strcmp ( str, "KILLED" ) == 0 ) {
+        *out_state = JOB_KILLED;
+        return true;
+    }
+    return false;
+}
+
+int recovery_replay ( job_store_t* store, const char* journal_path ) {
+    if ( store == NULL || journal_path == NULL ) {
+        return -1;
+    }
+
+    pthread_mutex_lock ( &store->lock );
+
+    int fd = journal_read_open ( journal_path );
+    if ( fd < 0 ) {
+        pthread_mutex_unlock ( &store->lock );
+        return 0;  // First boot: no jobs.log yet is normal
+    }
+
+    char line[ JOURNAL_LINE ];
+    uint64_t max_seq = 0;
+
+    while ( journal_next ( fd, line, sizeof ( line ) ) == 1 ) {
+        if ( strncmp ( line, "SUBMIT ", 7 ) == 0 ) {
+            unsigned long long seq = 0;
+            int timeout = 0;
+            int prio = 0;
+            long long sub_at = 0;
+            int offset = 0;
+
+            if ( sscanf ( line + 7, "%llu %d %d %lld%n", &seq, &timeout, &prio, &sub_at, &offset ) == 4 &&
+                 offset > 0 ) {
+                if ( line[ 7 + offset ] == ' ' ) {
+                    offset++;
+                }
+                if ( store->job_count >= MAX_JOBS ) {
+                    journal_read_close ( fd );
+                    pthread_mutex_unlock ( &store->lock );
+                    return -1;
+                }
+
+                job_t* j = &store->jobs[ store->job_count ];
+                memset ( j, 0, sizeof ( *j ) );
+                j->seq_num = (uint64_t)seq;
+                j->timeout_sec = timeout;
+                j->base_priority = prio;
+                j->submitted_at = (time_t)sub_at;
+                j->state = JOB_QUEUED;
+                j->assigned_worker_id = -1;
+                j->command = strdup ( line + 7 + offset );
+
+                if ( j->command == NULL ) {
+                    journal_read_close ( fd );
+                    pthread_mutex_unlock ( &store->lock );
+                    return -1;
+                }
+
+                store->job_count++;
+                if ( j->seq_num > max_seq ) {
+                    max_seq = j->seq_num;
+                }
+            }
+        } else if ( strncmp ( line, "STATE ", 6 ) == 0 ) {
+            unsigned long long seq = 0;
+            char state_buf[ 32 ];
+            int exit_code = 0;
+            int offset = 0;
+
+            if ( sscanf ( line + 6, "%llu %31s %d%n", &seq, state_buf, &exit_code, &offset ) == 3 && offset > 0 ) {
+                if ( line[ 6 + offset ] == ' ' ) {
+                    offset++;
+                }
+
+                job_state_t parsed_state;
+                if ( str_to_state ( state_buf, &parsed_state ) ) {
+                    for ( size_t i = 0; i < store->job_count; i++ ) {
+                        if ( store->jobs[ i ].seq_num == (uint64_t)seq ) {
+                            store->jobs[ i ].state = parsed_state;
+                            store->jobs[ i ].exit_code = exit_code;
+                            snprintf ( store->jobs[ i ].detail, sizeof ( store->jobs[ i ].detail ), "%s",
+                                       line + 6 + offset );
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    journal_read_close ( fd );
+
+    store->next_seq_num = max_seq + 1;
+
+    for ( size_t i = 0; i < store->job_count; i++ ) {
+        if ( store->jobs[ i ].state == JOB_RUNNING ) {
+            store->jobs[ i ].state = JOB_QUEUED;
+            store->jobs[ i ].assigned_worker_id = -1;
+            store->jobs[ i ].cancel_pending = false;
+        }
+    }
+
+    pthread_mutex_unlock ( &store->lock );
     return 0;
 }

@@ -18,6 +18,13 @@
 #define ERR_INVALID_STATE -2
 #define ERR_FULL -3
 #define ERR_NO_WORKERS -4
+#ifdef _WIN32
+#include <io.h>
+#ifndef fsync
+#define fsync _commit
+#endif
+#endif
+#include "journal.h"
 
 typedef enum { JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_CANCELLED, JOB_KILLED } job_state_t;
 
@@ -50,6 +57,7 @@ typedef struct {
     job_t jobs[ MAX_JOBS ];
     size_t job_count;
     uint64_t next_seq_num;
+    int journal_fd;
 
     worker_t workers[ MAX_WORKERS ];
     size_t worker_count;
@@ -58,6 +66,7 @@ typedef struct {
 // Lifecycle
 int job_store_init ( job_store_t* store );
 void job_store_destroy ( job_store_t* store );
+int job_store_open_journal ( job_store_t* store, const char* path );
 
 // Worker management
 int worker_register ( job_store_t* store, int socket_fd, int max_slots, int* out_worker_id );
