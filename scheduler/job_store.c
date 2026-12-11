@@ -2,6 +2,7 @@
 #include "job_store.h"
 
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,19 +28,25 @@ int worker_register ( job_store_t* store, int socket_fd, int max_slots, int* out
 
     pthread_mutex_lock ( &store->lock );
 
-    if ( store->worker_count >= MAX_WORKERS ) {
+    size_t slot = 0;
+    while ( slot < store->worker_count && store->workers[slot].connected ) slot++;
+    if ( slot >= MAX_WORKERS ) {
         pthread_mutex_unlock ( &store->lock );
         return ERR_FULL;
     }
 
-    worker_t* w = &store->workers[ store->worker_count ];
-    w->worker_id = (int)store->worker_count + 1;
+    worker_t* w = &store->workers[ slot ];
+    if ( store->next_worker_id == INT_MAX ) {
+        pthread_mutex_unlock ( &store->lock );
+        return ERR_FULL;
+    }
+    w->worker_id = ++store->next_worker_id;
     w->socket_fd = socket_fd;
     w->max_slots = max_slots;
     w->active_slots = 0;
     w->connected = true;
 
-    store->worker_count++;
+    if ( slot == store->worker_count ) store->worker_count++;
     *out_worker_id = w->worker_id;
 
     pthread_mutex_unlock ( &store->lock );
@@ -256,7 +263,7 @@ int get_job_priority ( const job_t* j, time_t now ) {
     return score;
 }
 
-int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker_fd ) {
+static int dispatch_next ( job_store_t* store, int only, job_t* out_job_copy, int* out_worker_fd ) {
     if ( store == NULL || out_job_copy == NULL || out_worker_fd == NULL ) {
         return ERR_INVALID_STATE;
     }
@@ -268,7 +275,7 @@ int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker
     for ( size_t i = 0; i < store->worker_count; i++ ) {
         worker_t* w = &store->workers[ i ];
 
-        if ( w->connected && w->max_slots > w->active_slots ) {
+        if ( w->connected && (!only || w->worker_id == only) && w->max_slots > w->active_slots ) {
             worker = w;
             break;
         }
@@ -313,15 +320,33 @@ int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker
         return -1;
     }
 
+    if ( job->attempt == UINT32_MAX ) {
+        free ( out_job_copy->command );
+        pthread_mutex_unlock ( &store->lock );
+        return ERR_INVALID_STATE;
+    }
+    out_job_copy->attempt = job->attempt + 1;
+    if ( journal_log_state ( store, out_job_copy ) != 0 ) {
+        free ( out_job_copy->command );
+        pthread_mutex_unlock ( &store->lock );
+        return ERR_INVALID_STATE;
+    }
     job->state = JOB_RUNNING;
-    job->attempt++;
-    out_job_copy->attempt = job->attempt;
+    job->attempt = out_job_copy->attempt;
     job->assigned_worker_id = worker->worker_id;
     worker->active_slots++;
-    journal_log_state ( store, job );
 
     pthread_mutex_unlock ( &store->lock );
     return 0;
+}
+
+int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker_fd ) {
+    return dispatch_next ( store, 0, out_job_copy, out_worker_fd );
+}
+
+int job_dispatch_to ( job_store_t* store, int worker_id, job_t* out_job_copy, int* out_worker_fd ) {
+    if ( worker_id <= 0 ) return ERR_INVALID_STATE;
+    return dispatch_next ( store, worker_id, out_job_copy, out_worker_fd );
 }
 
 int job_complete ( job_store_t* store, uint64_t seq_num, int worker_id, uint32_t attempt, job_state_t final_state,

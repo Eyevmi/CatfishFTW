@@ -61,6 +61,7 @@ typedef struct {
 
     worker_t workers[ MAX_WORKERS ];
     size_t worker_count;
+    int next_worker_id;
 } job_store_t;
 
 // Lifecycle
@@ -79,6 +80,7 @@ int job_cancel ( job_store_t* store, uint64_t seq_num, bool* out_needs_worker_ki
 
 // Scheduling & completion
 int job_dispatch_next ( job_store_t* store, job_t* out_job_copy, int* out_worker_fd );
+int job_dispatch_to ( job_store_t* store, int worker_id, job_t* out_job_copy, int* out_worker_fd );
 int job_complete ( job_store_t* store, uint64_t seq_num, int worker_id, uint32_t attempt, job_state_t final_state,
                    int exit_code, const char* detail );
 
