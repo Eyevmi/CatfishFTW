@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "job_store.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -383,4 +384,89 @@ int job_store_open_journal ( job_store_t* store, const char* path ) {
 
     pthread_mutex_unlock ( &store->lock );
     return rc;
+}
+
+int job_dispatch_to ( job_store_t* store, int worker_id, job_t* out_job_copy, int* out_worker_fd ) {
+    if ( store == NULL || out_job_copy == NULL || out_worker_fd == NULL ) {
+        return ERR_INVALID_STATE;
+    }
+
+    pthread_mutex_lock ( &store->lock );
+
+    worker_t* target = NULL;
+    for ( size_t i = 0; i < store->worker_count; ++i ) {
+        worker_t* w = &store->workers[ i ];
+        if ( w->worker_id == worker_id && w->connected ) {
+            target = w;
+            break;
+        }
+    }
+
+    if ( target == NULL || target->active_slots >= target->max_slots ) {
+        pthread_mutex_unlock ( &store->lock );
+        return ERR_NO_WORKERS;
+    }
+
+    time_t now = time ( NULL );
+    job_t* best = NULL;
+    int best_prio = -1;
+
+    for ( size_t i = 0; i < store->job_count; ++i ) {
+        job_t* j = &store->jobs[ i ];
+        if ( j->state != JOB_QUEUED ) {
+            continue;
+        }
+
+        int waited = (int)( now - j->submitted_at );
+        if ( waited < 0 ) {
+            waited = 0;
+        }
+
+        int eff_prio = j->base_priority + ( waited / AGING_INTERVAL_SEC );
+        if ( eff_prio > MAX_PRIORITY ) {
+            eff_prio = MAX_PRIORITY;
+        }
+
+        if ( best == NULL || eff_prio > best_prio || ( eff_prio == best_prio && j->seq_num < best->seq_num ) ) {
+            best = j;
+            best_prio = eff_prio;
+        }
+    }
+
+    if ( best == NULL ) {
+        pthread_mutex_unlock ( &store->lock );
+        return ERR_NOT_FOUND;
+    }
+
+    char* cmd_copy = strdup ( best->command );
+    if ( cmd_copy == NULL ) {
+        pthread_mutex_unlock ( &store->lock );
+        return ERR_FULL;
+    }
+
+    best->state = JOB_RUNNING;
+    best->assigned_worker_id = target->worker_id;
+    best->attempt += 1;
+    target->active_slots += 1;
+
+    if ( store->journal_fd >= 0 ) {
+        char line[ 64 ];
+        snprintf ( line, sizeof ( line ), "STATE %" PRIu64 " RUNNING", best->seq_num );
+        if ( journal_append ( store->journal_fd, line ) != 0 ) {
+            best->state = JOB_QUEUED;
+            best->assigned_worker_id = -1;
+            best->attempt -= 1;
+            target->active_slots -= 1;
+            free ( cmd_copy );
+            pthread_mutex_unlock ( &store->lock );
+            return ERR_INVALID_STATE;
+        }
+    }
+
+    *out_job_copy = *best;
+    out_job_copy->command = cmd_copy;
+    *out_worker_fd = target->socket_fd;
+
+    pthread_mutex_unlock ( &store->lock );
+    return 0;
 }
