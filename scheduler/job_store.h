@@ -46,6 +46,7 @@ typedef struct {
 
     worker_t workers[ MAX_WORKERS ];
     size_t worker_count;
+    int next_worker_id;
 } job_store_t;
 
 // Lifecycle

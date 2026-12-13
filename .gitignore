@@ -1,0 +1,7 @@
+/client
+/server
+/.build/
+/jobs.log
+/server-events.log
+/out/
+__pycache__/

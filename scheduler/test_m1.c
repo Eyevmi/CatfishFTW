@@ -32,7 +32,7 @@ int main ( void ) {
     assert ( job_dispatch_next ( &store, &dispatched, &target_fd ) == ERR_NO_WORKERS );
 
     // Complete id1 -> slot frees up -> id2 can now dispatch
-    assert ( job_complete ( &store, id1, worker_id, JOB_DONE, 0, "DONE 0" ) == 0 );
+    assert ( job_complete ( &store, id1, worker_id, dispatched.attempt, JOB_DONE, 0, "DONE 0" ) == 0 );
     assert ( job_dispatch_next ( &store, &dispatched, &target_fd ) == 0 );
     assert ( dispatched.seq_num == id2 );
     free ( dispatched.command );
@@ -44,7 +44,7 @@ int main ( void ) {
     assert ( needs_kill == true && kill_fd == 10 );
 
     // Worker confirms cancellation -> status becomes JOB_CANCELLED
-    assert ( job_complete ( &store, id2, worker_id, JOB_CANCELLED, -1, "CANCELLED" ) == 0 );
+    assert ( job_complete ( &store, id2, worker_id, dispatched.attempt, JOB_CANCELLED, -1, "CANCELLED" ) == 0 );
     job_state_t st;
     char detail[ 64 ];
     assert ( job_get_status ( &store, id2, &st, detail, sizeof ( detail ) ) == 0 );

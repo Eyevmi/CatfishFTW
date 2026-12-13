@@ -45,7 +45,7 @@ int main ( void ) {
     assert ( job_submit ( &store, "fresh_9", 5, 9, &id_fresh9 ) == 0 );
 
     // Free 1 slot on Worker 1 -> id_aged ties fresh_9 at score 9 and wins by older seq_num
-    assert ( job_complete ( &store, id_high, w1, JOB_DONE, 0, "DONE 0" ) == 0 );
+    assert ( job_complete ( &store, id_high, w1, out.attempt, JOB_DONE, 0, "DONE 0" ) == 0 );
     assert ( job_dispatch_next ( &store, &out, &fd ) == 0 );
     assert ( out.seq_num == id_aged );
     free ( out.command );
