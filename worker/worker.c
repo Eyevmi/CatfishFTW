@@ -15,24 +15,26 @@
 #define STRING_SIZE 4096
 #define SLEEP_TIME 2
 
+static volatile sig_atomic_t stopping = 0;
 
-void handle_sigterm(int sig){ //clean shutdown
-  while (waitpid(0, NULL, 0) != -1){}
-  
-
-  exit(0);
+static void on_sigterm(int sig)
+{
+    (void)sig;
+    stopping = 1;
 }
+
+static int install_sigterm(void)
+{
+    struct sigaction sa = {0};
+    sa.sa_handler = on_sigterm;
+    sigemptyset(&sa.sa_mask);
+    return sigaction(SIGTERM, &sa, NULL);
+}
+
 
 int main(int argc, char *argv[]){
 
-  struct sigaction sat;
-  sat.sa_handler = handle_sigterm;
-  sigemptyset(&sat.sa_mask);
-  sat.sa_flags = SA_SIGINFO;
-  if (sigaction(SIGTERM, &sat, NULL) == -1){
-    exit(1);
-  }
-
+  install_sigterm();
   
   
   if (argc != 3 && argc != 4) {
@@ -153,7 +155,14 @@ int main(int argc, char *argv[]){
       read(server, write_string, STRING_SIZE);
 
       job_clear(&job);
+
+      if (stopping){
+        break;
+      }
       }
     }
+  }
+  for (int i = 0; i < K; i++){
+    wait(NULL);
   }
 }
