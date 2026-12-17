@@ -144,10 +144,17 @@ int main(int argc, char *argv[]){
           }
         } 
         job.exit_code = WEXITSTATUS(status);
-      }
+      
       char write_string[STRING_SIZE]; // send result to server
       sprintf(write_string, "RESULT %s %d %s %d %d\n", job.id, job.attempt, job.detail, job.exit_code, strlen(outputbuf));
       
+      if (stopping){
+        fd.events = POLLOUT;
+        int write_ready = poll(&fd, 1, 2000);
+        if (!write_ready){
+          break;
+        }
+      }
       write(server, write_string, STRING_SIZE);
 
       write(server, outputbuf, strlen(outputbuf));
@@ -156,7 +163,7 @@ int main(int argc, char *argv[]){
 
       job_clear(&job);
 
-      if (stopping){
+      if(stopping){
         break;
       }
       }
