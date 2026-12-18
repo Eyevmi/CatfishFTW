@@ -1,6 +1,6 @@
+#include "job.c"
 #include "job.h"
 #include "net.h"
-#include "job.c"
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -172,4 +172,5 @@ int main(int argc, char *argv[]){
   for (int i = 0; i < K; i++){
     wait(NULL);
   }
+}
 }
