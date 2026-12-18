@@ -1,92 +1,98 @@
-#include <errno.h>
+#include "protocol.h"
+
 #include <limits.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#include "net.h"
+struct verb {
+    const char *cli, *wire;
+    int fetch;
+};
 
-int receive_line(int client, char *line, size_t capacity);
-int send_text(int client, const char *text);
+static const struct verb verbs[] = {
+    {"submit", NULL, 0}, {"status", "STATUS", 0},
+    {"cancel", "CANCEL", 0}, {"fetch", "FETCH", 1}
+};
 
-/* Convert text such as "5000" to a number and check its range. */
-static int parse_number(const char *text, int min, int max, int *result)
+static int diag(int rc, const char *s)
 {
-    char *end;
-    errno = 0;
-    long value = strtol(text, &end, 10);
-
-    if (errno != 0 || end == text || *end != '\0' ||
-        value < min || value > max)
-        return 0;
-
-    *result = (int)value;
-    return 1;
+    fprintf(stderr, "%s\n", s);
+    return rc;
 }
 
-int main(int argc, char *argv[])
+static const struct verb *pick(const char *s)
 {
-    if ((argc != 6 && argc != 7) || strcmp(argv[3], "submit") != 0) {
-        fprintf(stderr,
-                "Usage: %s HOST PORT submit \"COMMAND\" TIMEOUT [PRIORITY]\n",
-                argv[0]);
-        return 1;
+    for (size_t i = 0; i < sizeof verbs / sizeof *verbs; ++i)
+        if (strcmp(s, verbs[i].cli) == 0) return verbs + i;
+    return NULL;
+}
+
+static int submission(char *line, int ac, char **av)
+{
+    uint64_t ttl, rank = 0;
+    const char *cmd = av[4];
+
+    if (ac != 6 && ac != 7) return -1;
+    if (!*cmd || strpbrk(cmd, "\r\n")) return -1;
+    if (!parse_uint(av[5], INT_MAX, &ttl) || !ttl) return -1;
+    if (ac == 7 && !parse_uint(av[6], 9, &rank)) return -1;
+    return snprintf(line, LINE_CAP, "SUBMIT %u %u %s\n",
+                    (unsigned)ttl, (unsigned)rank, cmd);
+}
+
+static int request(char *line, const struct verb *v, int ac, char **av)
+{
+    if (!v->wire) return submission(line, ac, av);
+    const char *key = av[4];
+    if (ac != 5 || !*key || strlen(key) >= ID_CAP || strpbrk(key, " \t\r\n"))
+        return -1;
+    return snprintf(line, LINE_CAP, "%s %s\n", v->wire, key);
+}
+
+static int drain(int fd, uint64_t left)
+{
+    char buf[8192];
+    for (; left; ) {
+        size_t n = left < sizeof buf ? (size_t)left : sizeof buf;
+        if (read_bytes(fd, buf, n) != 0) return diag(3, "Incomplete output");
+        if (fwrite(buf, 1, n, stdout) != n) return diag(1, "Cannot write output");
+        left -= n;
     }
+    return fflush(stdout) == 0 ? 0 : diag(1, "Cannot write output");
+}
 
-    const char *host = argv[1];
-    const char *command = argv[4];
-    int port;
-    int timeout;
-    int priority = 0;
+static int exchange(int fd, const char *line, int raw)
+{
+    char ans[LINE_CAP];
+    uint64_t left;
+    if (send_text(fd, line) != 0 || receive_line(fd, ans, sizeof ans) != 1)
+        return diag(3, "Connection lost or incomplete reply");
+    if (strncmp(ans, "ERR ", 4) == 0)
+        return diag(strcmp(ans + 4, "UNKNOWN") == 0 ? 2 : 1, ans + 4);
+    if (!raw) return puts(ans) == EOF || fflush(stdout) != 0 ? 1 : 0;
+    if (strncmp(ans, "DATA ", 5) || !parse_uint(ans + 5, OUTPUT_CAP, &left))
+        return diag(3, "Invalid fetch reply");
+    return drain(fd, left);
+}
 
-    if (!parse_number(argv[2], 1, 65535, &port)) {
-        fprintf(stderr, "Port must be between 1 and 65535\n");
-        return 1;
-    }
+int main(int ac, char **av)
+{
+    char line[LINE_CAP];
+    uint64_t port;
+    if (ac < 5 || !parse_uint(av[2], 65535, &port) || !port)
+        return diag(1, "Usage: client HOST PORT submit COMMAND TIMEOUT [PRIORITY] | status ID | cancel ID | fetch ID");
 
-    if (!parse_number(argv[5], 1, INT_MAX, &timeout)) {
-        fprintf(stderr, "Timeout must be a positive whole number\n");
-        return 1;
-    }
+    const struct verb *v = pick(av[3]);
+    int n = v ? request(line, v, ac, av) : -1;
+    if (n < 0)
+        return diag(1, v && !v->wire ? "Expected one command line, a positive timeout, and priority 0–9"
+                                    : "Expected status, cancel or fetch followed by a job ID");
+    if ((size_t)n >= sizeof line) return diag(1, "Request is too long");
 
-    if (argc == 7 && !parse_number(argv[6], 0, 9, &priority)) {
-        fprintf(stderr, "Priority must be between 0 and 9\n");
-        return 1;
-    }
-
-    if (command[0] == '\0' || strpbrk(command, "\r\n") != NULL) {
-        fprintf(stderr, "Command must be one nonempty line\n");
-        return 1;
-    }
-
-    /* Build exactly the line that server.c expects to receive. */
-    char request[4096];
-    int length = snprintf(request, sizeof request, "SUBMIT %d %d %s\n",
-                          timeout, priority, command);
-
-    if (length < 0 || (size_t)length >= sizeof request) {
-        fprintf(stderr, "Request is too long\n");
-        return 1;
-    }
-
-    int sock = client_connect(host, port);
-
-    if (send_text(sock, request) < 0) {
-        perror("send_text");
-        close(sock);
-        return 1;
-    }
-
-    char reply[256];
-    int received = receive_line(sock, reply, sizeof reply);
-    close(sock);
-
-    if (received != 1) {
-        fprintf(stderr, "Did not receive a complete reply\n");
-        return 1;
-    }
-
-    puts(reply);
-    return 0;
+    int fd = connect_host(av[1], av[2]);
+    if (fd < 0) return diag(3, "Cannot connect to server");
+    int rc = exchange(fd, line, v->fetch);
+    close(fd);
+    return rc;
 }
