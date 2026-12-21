@@ -2,7 +2,6 @@
 .build
 client
 server
-worker
 *.exe
 *.o
 jobs.log
