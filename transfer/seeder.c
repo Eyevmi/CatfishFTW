@@ -4,10 +4,13 @@
 
 #define PIECE_SIZE 65536
 #define COMMUNICATION_BUFF 1024
-int main(){
-  char filename[100];
-  printf("input file name: ");
-  scanf("%s", filename);
+int main(int argc, char *argv[]){
+  if (argc != 3){
+    printf("usage: ./seeder <port> <filename>");
+    return 1;
+  }
+  int port = atoi(argv[1]);
+  char *filename = argv[2];
   
   FILE* file = fopen(filename, "r");
   if (!file){
@@ -25,16 +28,13 @@ int main(){
 
   char client_read[COMMUNICATION_BUFF];
   char client_write[COMMUNICATION_BUFF];
-  printf("connecting...\n");
-  int socket = server_listen(5050);
+  int socket = server_listen(port);
   fork();
   int client = server_accept(socket);
 
-  printf("connected\n");
   for(;;){
     read(client, client_read, COMMUNICATION_BUFF);
     sscanf(client_read, "GET %d\n", &piece);
-    printf("got request from peer\n");
     if (piece >= piece_count){
       sprintf(client_write, "NO_PIECE\n");
       write(client, client_write, COMMUNICATION_BUFF);
@@ -47,10 +47,11 @@ int main(){
     int fwrite_buf = (piece == piece_count - 1? file_size - PIECE_SIZE*piece: PIECE_SIZE);
     sprintf(client_write, "PIECE %d %d\n", piece, fwrite_buf);
 
-    write(client, client_write, COMMUNICATION_BUFF);
+    write(client, client_write, strlen(client_write));
 
-    write(client, readbuf, PIECE_SIZE);
+    write(client, readbuf, sizeof(readbuf));
     
   }
+  close(client);
   fclose(file);
 }

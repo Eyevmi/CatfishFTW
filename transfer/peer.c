@@ -5,6 +5,7 @@
 
 #define PIECE_SIZE 65536
 #define COMMUNICATION_BUFF 1024
+#define ATTEMPT_LIMIT 100
 
 int checksum_compare(char* original, unsigned const char* read) {
   unsigned char hash[SHA256_DIGEST_LENGTH];
@@ -23,12 +24,18 @@ int checksum_compare(char* original, unsigned const char* read) {
   
 }
 
-int main(){
-  char filename[100];
-  printf("input manifest name: ");
-  scanf("%s", filename);
-  
-  FILE* manifest = fopen(filename, "r");
+int main(int argc, char *argv[]){
+  if (argc != 4){
+    printf("usage: ./peer <server-host> <server-port> <filename>");
+    return 1;
+  }
+  char *host = argv[1];
+  int port = atoi(argv[2]);
+  char *filename = argv[3];
+  char manifestname[100];
+  strcpy(manifestname, filename);
+  strcat(manifestname, ".manifest");
+  FILE* manifest = fopen(manifestname, "r");
 
   if (!manifest){
     perror("error opening file");
@@ -47,7 +54,7 @@ int main(){
 
   printf("piece count: %d\n", piece_count);
   
-  FILE* file = fopen("photo.jpg", "w");
+  FILE* file = fopen(filename, "w");
 
   
   unsigned char readbuf[PIECE_SIZE];
@@ -55,7 +62,7 @@ int main(){
   int piece;
   char piece_string[COMMUNICATION_BUFF];
   printf("connecting...\n");
-  int server = client_connect("localhost", 5050);
+  int server = client_connect(host, port);
   printf("connected\n");
   char server_read[COMMUNICATION_BUFF];
   char server_write[COMMUNICATION_BUFF];
@@ -65,12 +72,12 @@ int main(){
     fscanf(manifest, "%d %s\n", &piece, piece_string);
     int file_head = ftell(manifest);
     printf("asking for piece %d\n", piece);
+    int attempts = 0;
     for(;;){
     sprintf(server_write, "GET %d\n", piece);
     write(server, server_write, COMMUNICATION_BUFF);
 
     read(server, server_read, COMMUNICATION_BUFF);
-    printf("got response from seeder: %s\n", server_read);
     if (strncpy(server_read, "PIECE", 5)){
       int gotten_piece;
       int readsize;
@@ -79,14 +86,24 @@ int main(){
       int checksum_result = checksum_compare(piece_string, readbuf);
       if (checksum_result == 0){
         printf("don't match\n");
+        attempts++;
+        if (attempts == ATTEMPT_LIMIT){
+          perror("couldn't download a file");
+          fclose(file);
+          fclose(manifest);
+          remove(filename);
+          exit(1);
+        }
         continue;
       }
       fseek(file, piece*PIECE_SIZE, SEEK_SET);
       fwrite(readbuf, readsize, 1, file);
+      attempts = 0;
       break;
       }
     }
   }
+  close(server);
   fclose(file);
   fclose(manifest);
 }
