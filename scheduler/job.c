@@ -38,6 +38,10 @@ int job_from_text ( const char* line, job_t* out_job ) {
         }
     }
 
+    if ( !isdigit ( (unsigned char)dash[ 1 ] ) ) {
+        return -1;
+    }
+
     errno = 0;
     char* endptr = NULL;
     unsigned long long seq = strtoull ( dash + 1, &endptr, 10 );
@@ -48,7 +52,17 @@ int job_from_text ( const char* line, job_t* out_job ) {
     unsigned int attempt = 0;
     int timeout = 0;
     int offset = 0;
+
+    // Reject negative signs (like "-1") or extra spaces before sscanf wraps %u
+    if ( !isdigit ( (unsigned char)sp[ 1 ] ) ) {
+        return -1;
+    }
+
     if ( sscanf ( sp + 1, "%u %d%n", &attempt, &timeout, &offset ) != 2 || offset <= 0 ) {
+        return -1;
+    }
+
+    if ( attempt == 0 || timeout <= 0 ) {
         return -1;
     }
 
