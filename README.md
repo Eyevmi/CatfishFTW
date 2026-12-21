@@ -1,41 +1,31 @@
-# LAN Torrent
+# CatfishFTW — LAN Torrent & Distributed Job Runner
 
-Client/server frontend for the SOC 3010 project. The server connects client
-requests to Part-B's scheduler and recovery code. No worker is bundled.
+SOC 3010 / Operating Systems (Fall 2026) — Term Project
 
-## Build and test on Ubuntu or WSL
+A C-based distributed job runner with crash-recoverable journaling (`jobs.log`), priority scheduling with aging, multi-slot workers, and a LAN piece-transfer tool (`transfer/`) with SHA-256 verification.
 
-```sh
-make
-make test
-make clean
-```
+## Team Information
 
-Tests use a temporary directory and a scripted local peer. The peer exchanges
-messages only; no shell commands or transfers are executed.
+- **Team Number:** 10
+- **Team Leader:** U2410140 (Member A)
+- **Job ID Prefix:** `CAT-` (configurable via `CATFISH_TEAM`)
 
-## Try it without a worker
+| Role | Student ID | Owned Components |
+| --- | --- | --- |
+| **A** — Client, Protocol & Team Lead | `U2410140` | `src/` client/server frontend, wire protocol (`PROTOCOL.md`), CLI verbs, PR integration |
+| **B** — Scheduler & Durability | `U2410133` | `scheduler/` job table, priority + aging policy, `journal.h`, `jobs.log` crash recovery |
+| **C** — Worker & LAN Torrent | `U2410161` | `worker/` multi-slot command executor, `transfer/` manifest, seeder, downloader & SHA-256 |
+| **D** — GitHub, Operations & Report | `U2410125` | `Makefile`, repository operations, test evidence, release packaging, `report.pdf` |
 
-```sh
-./server 5000
-```
+## Repository Structure
 
-In a second terminal:
-
-```sh
-./client 127.0.0.1 5000 submit "echo hello" 10
-./client 127.0.0.1 5000 status CAT-1
-```
-
-On a fresh journal the first command returns CAT-1; the second prints
-CAT-1 QUEUED. After a restart in the same working directory the job can
-still be found. Set `CATFISH_TEAM` before first start if needed and keep the
-same prefix after restarting.
-
-`jobs.log` is the Part-B recovery journal. `server-events.log` is an
-append-only diagnostic log with submission, dispatch and acknowledgment
-events. `make clean` leaves both logs and output files in place.
-
-See PROTOCOL.md for the draft worker protocol. Loopback is the default.
-Enable `CATFISH_LAN=1` only on an isolated test network after coordinating
-with the worker's owner. Don't expose this prototype to the internet.
+```text
+.
+├── Makefile            # Root build & test targets
+├── PROTOCOL.md         # Client and worker wire protocol specification
+├── report.pdf          # Project report (up to 4 pages)
+├── src/                # Client CLI, server frontend, networking, protocol headers
+├── scheduler/          # Job store, priority+aging scheduler, recovery, journal.h, unit tests
+├── worker/             # Multi-slot worker executor (worker.c, job.c/.h, net.h)
+├── transfer/           # LAN file transfer (reader.c, seeder.c, peer.c, net.h)
+└── tests/              # Integration tests (test_frontend.py)
