@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#define JOB_ID_CAP 32
+#define JOB_ID_CAP 64
 
 typedef enum { JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_CANCELLED, JOB_KILLED } job_state_t;
 

@@ -3,11 +3,11 @@
 #include <stdlib.h>
 
 #define PIECE_SIZE 65536
-int main(){
-char filename[100];
-  printf("input file name: ");
-  scanf("%s", filename);
-  
+int main(int argc, char *argv[]){
+  if (argc != 2){
+    printf("usage: ./reader <file-name>");
+  }
+  char *filename = argv[1];
 
   FILE* source = fopen(filename, "r");
   if (!source){

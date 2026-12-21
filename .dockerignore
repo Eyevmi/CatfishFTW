@@ -1,0 +1,11 @@
+.git
+.build
+client
+server
+worker
+*.exe
+*.o
+jobs.log
+server-events.log
+out/
+__pycache__/

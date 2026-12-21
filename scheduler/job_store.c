@@ -1,9 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "job_store.h"
 
-#include <inttypes.h>
-#include <stdio.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,7 +29,7 @@ int worker_register ( job_store_t* store, int socket_fd, int max_slots, int* out
     pthread_mutex_lock ( &store->lock );
 
     size_t slot = 0;
-    while ( slot < store->worker_count && store->workers[slot].connected ) slot++;
+    while ( slot < store->worker_count && store->workers[ slot ].connected ) slot++;
     if ( slot >= MAX_WORKERS ) {
         pthread_mutex_unlock ( &store->lock );
         return ERR_FULL;
@@ -192,18 +191,27 @@ int worker_disconnect ( job_store_t* store, int worker_id ) {
         return ERR_NOT_FOUND;
     }
 
+    int rc = 0;
     for ( size_t j = 0; j < store->job_count; j++ ) {
         job_t* job = &store->jobs[ j ];
         if ( job->state == JOB_RUNNING && job->assigned_worker_id == worker_id ) {
-            job->state = JOB_QUEUED;
             job->assigned_worker_id = -1;
+            if ( job->cancel_pending ) {
+                job->state = JOB_CANCELLED;
+                job->exit_code = 0;
+                snprintf ( job->detail, sizeof ( job->detail ), "CANCELLED" );
+            } else {
+                job->state = JOB_QUEUED;
+            }
             job->cancel_pending = false;
-            journal_log_state ( store, job );
+            if ( journal_log_state ( store, job ) != 0 ) {
+                rc = -1;
+            }
         }
     }
 
     pthread_mutex_unlock ( &store->lock );
-    return 0;
+    return rc;
 }
 
 int job_cancel ( job_store_t* store, uint64_t seq_num, bool* out_needs_worker_kill, int* out_worker_fd ) {
@@ -220,9 +228,15 @@ int job_cancel ( job_store_t* store, uint64_t seq_num, bool* out_needs_worker_ki
         job_t* job = &store->jobs[ i ];
         if ( job->seq_num == seq_num ) {
             if ( job->state == JOB_QUEUED ) {
+                job_t tmp = *job;
+                tmp.state = JOB_CANCELLED;
+                snprintf ( tmp.detail, sizeof ( tmp.detail ), "CANCELLED" );
+                if ( journal_log_state ( store, &tmp ) != 0 ) {
+                    pthread_mutex_unlock ( &store->lock );
+                    return -1;
+                }
                 job->state = JOB_CANCELLED;
-                snprintf ( job->detail, sizeof ( job->detail ), "CANCELLED" );
-                journal_log_state ( store, job );
+                memcpy ( job->detail, tmp.detail, sizeof ( tmp.detail ) );
                 pthread_mutex_unlock ( &store->lock );
                 return 0;
             } else if ( job->state == JOB_RUNNING ) {
@@ -256,9 +270,9 @@ int get_job_priority ( const job_t* j, time_t now ) {
         waited = 0;
     }
 
-    int score = j->base_priority + (int)( waited / 5 );
+    int score = j->base_priority + (int)( waited / AGING_INTERVAL_SEC );
 
-    if ( score > 9 ) {
+    if ( score > MAX_PRIORITY ) {
         score = 9;
     }
     return score;
@@ -276,7 +290,7 @@ static int dispatch_next ( job_store_t* store, int only, job_t* out_job_copy, in
     for ( size_t i = 0; i < store->worker_count; i++ ) {
         worker_t* w = &store->workers[ i ];
 
-        if ( w->connected && (!only || w->worker_id == only) && w->max_slots > w->active_slots ) {
+        if ( w->connected && ( !only || w->worker_id == only ) && w->max_slots > w->active_slots ) {
             worker = w;
             break;
         }
@@ -365,20 +379,28 @@ int job_complete ( job_store_t* store, uint64_t seq_num, int worker_id, uint32_t
 
         if ( j->seq_num == seq_num ) {
             if ( j->state == JOB_RUNNING && j->assigned_worker_id == worker_id && j->attempt == attempt ) {
+                job_t tmp = *j;
+                tmp.state = final_state;
+                tmp.exit_code = exit_code;
+                snprintf ( tmp.detail, sizeof ( tmp.detail ), "%s", detail );
+                if ( journal_log_state ( store, &tmp ) != 0 ) {
+                    pthread_mutex_unlock ( &store->lock );
+                    return -1;
+                }
+
                 j->state = final_state;
                 j->exit_code = exit_code;
-                snprintf ( j->detail, sizeof ( j->detail ), "%s", detail );
-                journal_log_state ( store, j );
+                memcpy ( j->detail, tmp.detail, sizeof ( j->detail ) );
                 j->assigned_worker_id = -1;
+                j->cancel_pending = false;
 
                 for ( size_t k = 0; k < store->worker_count; k++ ) {
                     worker_t* w = &store->workers[ k ];
-
                     if ( w->worker_id == worker_id ) {
                         if ( w->active_slots > 0 ) {
                             w->active_slots--;
-                            break;
                         }
+                        break;
                     }
                 }
                 pthread_mutex_unlock ( &store->lock );
